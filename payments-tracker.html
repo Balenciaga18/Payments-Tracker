@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+<title>Payments Tracker</title>
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Payments" />
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%231e3a8a'/%3E%3Ctext x='50' y='64' font-size='50' text-anchor='middle' fill='white' font-family='Arial'%3E$%3C/text%3E%3C/svg%3E" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%231e3a8a'/%3E%3Ctext x='50' y='64' font-size='50' text-anchor='middle' fill='white' font-family='Arial'%3E$%3C/text%3E%3C/svg%3E" />
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  html, body, #root { height: 100%; margin: 0; }
+  body { font-family: 'Inter', sans-serif; background: #f4f6fb; }
+  .font-display { font-family: 'Poppins', sans-serif; }
+  input, select { font-family: 'Inter', sans-serif; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo } = React;
+
+const PROJECT_TYPES = [
+  { name: "Pool Construction", color: "#0891b2", bg: "#ecfeff", border: "#a5f3fc" },
+  { name: "Home Remodeling", color: "#7c3aed", bg: "#f5f3ff", border: "#ddd6fe" },
+  { name: "Renovation", color: "#db2777", bg: "#fdf2f8", border: "#fbcfe8" },
+  { name: "Commercial", color: "#ea580c", bg: "#fff7ed", border: "#fed7aa" },
+  { name: "Web/Development", color: "#2563eb", bg: "#eff6ff", border: "#bfdbfe" },
+  { name: "Other", color: "#4b5563", bg: "#f3f4f6", border: "#e5e7eb" },
+];
+const typeMeta = (name) => PROJECT_TYPES.find((t) => t.name === name) || PROJECT_TYPES[5];
+
+const STORAGE_KEY = "enovation_payments_entries";
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+
+const todayISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+};
+
+function nthWeekday(year, month, weekday, n) {
+  const first = new Date(year, month, 1);
+  const offset = (7 + weekday - first.getDay()) % 7;
+  return 1 + offset + (n - 1) * 7;
+}
+function lastWeekday(year, month, weekday) {
+  const last = new Date(year, month + 1, 0);
+  const offset = (7 + last.getDay() - weekday) % 7;
+  return last.getDate() - offset;
+}
+function pad(n) { return String(n).padStart(2, "0"); }
+function holidaysForYear(year) {
+  const map = {};
+  const set = (month, day, name) => { map[`${year}-${pad(month + 1)}-${pad(day)}`] = name; };
+  set(0, 1, "New Year's Day");
+  set(0, nthWeekday(year, 0, 1, 3), "MLK Jr. Day");
+  set(1, nthWeekday(year, 1, 1, 3), "Presidents' Day");
+  set(4, lastWeekday(year, 4, 1), "Memorial Day");
+  set(5, 19, "Juneteenth");
+  set(6, 4, "Independence Day");
+  set(8, nthWeekday(year, 8, 1, 1), "Labor Day");
+  set(9, nthWeekday(year, 9, 1, 2), "Columbus Day");
+  set(10, 11, "Veterans Day");
+  set(10, nthWeekday(year, 10, 4, 4), "Thanksgiving");
+  set(11, 25, "Christmas Day");
+  return map;
+}
+
+const emptyDraft = (date) => ({
+  id: null, date: date || todayISO(), location: "", projectType: PROJECT_TYPES[0].name,
+  amount: "", status: "pending", notes: "",
+});
+
+function money(n) {
+  const v = Number(n) || 0;
+  return v.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+}
+function fmtDate(d) {
+  if (!d) return "";
+  const dt = new Date(d + "T00:00:00");
+  return dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+function fmtDateLong(d) {
+  if (!d) return "";
+  const dt = new Date(d + "T00:00:00");
+  return dt.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+}
+function uid() {
+  return "id-" + Date.now() + "-" + Math.random().toString(36).slice(2, 9);
+}
+
+function PaymentsTracker() {
+  const [entries, setEntries] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [view, setView] = useState("calendar");
+  const [filter, setFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const [showForm, setShowForm] = useState(false);
+  const [draft, setDraft] = useState(emptyDraft());
+  const [editingId, setEditingId] = useState(null);
+  const [cursor, setCursor] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+  const [selectedDate, setSelectedDate] = useState(todayISO());
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) setEntries(JSON.parse(raw));
+    } catch (e) {}
+    setLoaded(true);
+  }, []);
+
+  const persist = (next) => {
+    setEntries(next);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch (e) {}
+  };
+
+  const resetForm = (date) => {
+    setDraft(emptyDraft(date || selectedDate));
+    setEditingId(null);
+    setShowForm(false);
+  };
+
+  const saveEntry = () => {
+    if (!draft.location.trim() || !draft.date) return;
+    const clean = { ...draft, amount: draft.amount === "" ? 0 : Number(draft.amount) };
+    if (editingId) {
+      persist(entries.map((e) => (e.id === editingId ? { ...clean, id: editingId } : e)));
+    } else {
+      persist([{ ...clean, id: uid() }, ...entries]);
+    }
+    setSelectedDate(clean.date);
+    resetForm(clean.date);
+  };
+
+  const deleteEntry = (id) => persist(entries.filter((e) => e.id !== id));
+  const toggleStatus = (id) => persist(entries.map((e) => e.id === id ? { ...e, status: e.status === "confirmed" ? "pending" : "confirmed" } : e));
+  const startEdit = (entry) => { setDraft({ ...entry, amount: String(entry.amount) }); setEditingId(entry.id); setShowForm(true); };
+
+  const filtered = useMemo(() => {
+    let list = [...entries].sort((a, b) => (a.date < b.date ? 1 : -1));
+    if (filter !== "all") list = list.filter((e) => e.status === filter);
+    if (query.trim()) {
+      const q = query.trim().toLowerCase();
+      list = list.filter((e) => e.location.toLowerCase().includes(q) || e.projectType.toLowerCase().includes(q) || (e.notes || "").toLowerCase().includes(q));
+    }
+    return list;
+  }, [entries, filter, query]);
+
+  const totals = useMemo(() => {
+    const confirmed = entries.filter((e) => e.status === "confirmed");
+    const pending = entries.filter((e) => e.status === "pending");
+    return {
+      confirmedSum: confirmed.reduce((s, e) => s + Number(e.amount || 0), 0),
+      pendingSum: pending.reduce((s, e) => s + Number(e.amount || 0), 0),
+      confirmedCount: confirmed.length,
+      pendingCount: pending.length,
+      total: entries.reduce((s, e) => s + Number(e.amount || 0), 0),
+    };
+  }, [entries]);
+
+  const entriesByDate = useMemo(() => {
+    const map = {};
+    for (const e of entries) { if (!map[e.date]) map[e.date] = []; map[e.date].push(e); }
+    return map;
+  }, [entries]);
+
+  const calendarCells = useMemo(() => {
+    const { year, month } = cursor;
+    const firstOfMonth = new Date(year, month, 1);
+    const startWeekday = firstOfMonth.getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells = [];
+    for (let i = 0; i < startWeekday; i++) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d++) cells.push(`${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`);
+    return cells;
+  }, [cursor]);
+
+  const holidays = useMemo(() => holidaysForYear(cursor.year), [cursor.year]);
+  const dayEntries = entriesByDate[selectedDate] || [];
+  const dayTotal = dayEntries.reduce((s, e) => s + Number(e.amount || 0), 0);
+  const selectedHoliday = holidays[selectedDate];
+
+  const changeMonth = (delta) => {
+    setCursor((c) => {
+      let month = c.month + delta, year = c.year;
+      if (month < 0) { month = 11; year -= 1; } else if (month > 11) { month = 0; year += 1; }
+      return { year, month };
+    });
+  };
+
+  const inputCls = "w-full bg-[#f8fafc] border border-[#e2e8f0] rounded-lg px-3 py-2 text-sm text-[#1a2033] placeholder-[#94a3b8] outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-[#dbeafe]";
+  const labelCls = "text-xs font-medium text-[#64748b] mb-1 block";
+
+  return (
+    <div className="min-h-full w-full text-[#1a2033]">
+      <div className="px-6 py-8 sm:px-10" style={{ background: "linear-gradient(to right, #1e3a8a, #2563eb, #0891b2)" }}>
+        <div className="max-w-5xl mx-auto flex items-center justify-between flex-wrap gap-4">
+          <div>
+            <div className="text-white/70 text-xs font-semibold tracking-widest uppercase mb-1">Enovation LLC</div>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">Payments tracker</h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="flex bg-white/15 rounded-lg p-1">
+              <button onClick={() => setView("calendar")} className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${view === "calendar" ? "bg-white text-[#1e3a8a]" : "text-white/80"}`}>📅 Calendar</button>
+              <button onClick={() => setView("list")} className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${view === "list" ? "bg-white text-[#1e3a8a]" : "text-white/80"}`}>☰ List</button>
+            </div>
+            <button onClick={() => { resetForm(selectedDate); setShowForm(true); }} className="flex items-center gap-2 bg-white text-[#1e3a8a] font-semibold px-4 py-2.5 rounded-lg hover:bg-[#f0f4ff] transition-colors text-sm shadow-md">+ New payment</button>
+          </div>
+        </div>
+      </div>
+
+      <div className="max-w-5xl mx-auto px-6 sm:px-10 -mt-6 pb-16">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+          <div className="bg-white rounded-xl px-4 py-4 shadow-md border border-[#e8ecf5]">
+            <div className="text-[#16a34a] text-xs font-semibold mb-1.5">✓ CONFIRMED</div>
+            <div className="font-display text-xl font-bold text-[#0f172a]">{money(totals.confirmedSum)}</div>
+            <div className="text-xs text-[#64748b] mt-0.5">{totals.confirmedCount} jobs</div>
+          </div>
+          <div className="bg-white rounded-xl px-4 py-4 shadow-md border border-[#e8ecf5]">
+            <div className="text-[#d97706] text-xs font-semibold mb-1.5">⏱ PENDING</div>
+            <div className="font-display text-xl font-bold text-[#0f172a]">{money(totals.pendingSum)}</div>
+            <div className="text-xs text-[#64748b] mt-0.5">{totals.pendingCount} jobs</div>
+          </div>
+          <div className="rounded-xl px-4 py-4 shadow-md" style={{ background: "linear-gradient(to bottom right, #2563eb, #0891b2)" }}>
+            <div className="text-white/80 text-xs font-semibold mb-1.5">$ TOTAL</div>
+            <div className="font-display text-xl font-bold text-white">{money(totals.total)}</div>
+            <div className="text-xs text-white/70 mt-0.5">{entries.length} payments</div>
+          </div>
+          <div className="bg-white rounded-xl px-4 py-4 shadow-md border border-[#e8ecf5]">
+            <div className="text-[#7c3aed] text-xs font-semibold mb-1.5">📈 AVG. JOB</div>
+            <div className="font-display text-xl font-bold text-[#0f172a]">{money(entries.length ? totals.total / entries.length : 0)}</div>
+            <div className="text-xs text-[#64748b] mt-0.5">per project</div>
+          </div>
+        </div>
+
+        {showForm && (
+          <div className="bg-white rounded-xl p-5 mb-6 shadow-md border border-[#e8ecf5]">
+            <h3 className="font-display font-semibold text-base mb-4 text-[#0f172a]">{editingId ? "Edit payment" : "New payment"}</h3>
+            <div className="grid sm:grid-cols-2 gap-4 mb-4">
+              <div>
+                <label className={labelCls}>Date</label>
+                <input type="date" value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value })} className={inputCls} />
+              </div>
+              <div>
+                <label className={labelCls}>Location</label>
+                <input type="text" value={draft.location} onChange={(e) => setDraft({ ...draft, location: e.target.value })} placeholder="e.g. Coral Gables, FL" className={inputCls} />
+              </div>
+              <div>
+                <label className={labelCls}>Project type</label>
+                <select value={draft.projectType} onChange={(e) => setDraft({ ...draft, projectType: e.target.value })} className={inputCls}>
+                  {PROJECT_TYPES.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>Amount (USD)</label>
+                <input type="number" value={draft.amount} onChange={(e) => setDraft({ ...draft, amount: e.target.value })} placeholder="0" className={inputCls} />
+              </div>
+              <div className="sm:col-span-2">
+                <label className={labelCls}>Notes (optional)</label>
+                <input type="text" value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} placeholder="Client, contract ref, etc." className={inputCls} />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-xs font-medium text-[#64748b] mb-2 block">Status</label>
+                <div className="flex gap-2">
+                  <button onClick={() => setDraft({ ...draft, status: "confirmed" })} style={draft.status === "confirmed" ? { background: "#dcfce7", color: "#16a34a", borderColor: "#86efac" } : { background: "#f8fafc", color: "#64748b", borderColor: "#e2e8f0" }} className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-semibold border-2 transition-colors">✓ Confirmed</button>
+                  <button onClick={() => setDraft({ ...draft, status: "pending" })} style={draft.status === "pending" ? { background: "#fef3c7", color: "#d97706", borderColor: "#fcd34d" } : { background: "#f8fafc", color: "#64748b", borderColor: "#e2e8f0" }} className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-semibold border-2 transition-colors">⏱ Pending</button>
+                </div>
+              </div>
+            </div>
+            <div className="flex gap-2 justify-end">
+              <button onClick={() => resetForm(selectedDate)} className="px-4 py-2 rounded-lg text-sm font-medium text-[#64748b] hover:text-[#1a2033] transition-colors">Cancel</button>
+              <button onClick={saveEntry} disabled={!draft.location.trim() || !draft.date} style={{ background: "#1e3a8a" }} className="px-4 py-2 rounded-lg text-sm font-semibold text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed shadow-sm">{editingId ? "Save changes" : "Add payment"}</button>
+            </div>
+          </div>
+        )}
+
+        {!loaded ? (
+          <div className="text-[#64748b] text-sm py-10 text-center">Loading...</div>
+        ) : view === "calendar" ? (
+          <div className="grid sm:grid-cols-[1fr_320px] gap-5">
+            <div className="bg-white rounded-xl shadow-md border border-[#e8ecf5] p-4">
+              <div className="flex items-center justify-between mb-4">
+                <button onClick={() => changeMonth(-1)} className="w-8 h-8 flex items-center justify-center rounded-lg text-[#64748b] hover:bg-[#f1f5f9] transition-colors">‹</button>
+                <div className="font-display font-semibold text-[#0f172a]">{MONTHS[cursor.month]} {cursor.year}</div>
+                <button onClick={() => changeMonth(1)} className="w-8 h-8 flex items-center justify-center rounded-lg text-[#64748b] hover:bg-[#f1f5f9] transition-colors">›</button>
+              </div>
+              <div className="grid grid-cols-7 gap-1 mb-1">
+                {WEEKDAYS.map((w) => <div key={w} className="text-center text-[10px] font-semibold text-[#94a3b8] py-1">{w}</div>)}
+              </div>
+              <div className="grid grid-cols-7 gap-1">
+                {calendarCells.map((iso, i) => {
+                  if (!iso) return <div key={`empty-${i}`} />;
+                  const dayList = entriesByDate[iso] || [];
+                  const hasConfirmed = dayList.some((e) => e.status === "confirmed");
+                  const hasPending = dayList.some((e) => e.status === "pending");
+                  const isSelected = iso === selectedDate;
+                  const isToday = iso === todayISO();
+                  const holidayName = holidays[iso];
+                  const dayNum = Number(iso.slice(-2));
+                  return (
+                    <button key={iso} onClick={() => setSelectedDate(iso)} title={holidayName || undefined}
+                      style={isSelected ? { background: "#1e3a8a", color: "#ffffff", fontWeight: 600 } : holidayName ? { color: "#dc2626" } : { color: "#1a2033" }}
+                      className="relative aspect-square rounded-lg flex flex-col items-center justify-center text-sm transition-colors hover:opacity-80">
+                      {holidayName && <span className="absolute top-1 w-1 h-1 rounded-full" style={{ background: isSelected ? "#ffffff" : "#dc2626" }} />}
+                      {isToday && !isSelected ? (
+                        <span className="w-6 h-6 rounded-full font-semibold flex items-center justify-center" style={{ background: "#dc2626", color: "#ffffff" }}>{dayNum}</span>
+                      ) : dayNum}
+                      {holidayName && <span className="text-[7px] leading-none font-medium truncate max-w-[90%]" style={{ color: isSelected ? "rgba(255,255,255,0.8)" : "#dc2626" }}>{holidayName}</span>}
+                      {(hasConfirmed || hasPending) && (
+                        <div className="flex gap-0.5 absolute bottom-1">
+                          {hasConfirmed && <span className="w-1.5 h-1.5 rounded-full" style={{ background: isSelected ? "#ffffff" : "#16a34a" }} />}
+                          {hasPending && <span className="w-1.5 h-1.5 rounded-full" style={{ background: isSelected ? "#ffffff" : "#d97706" }} />}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-4 mt-4 pt-3 border-t border-[#f1f5f9] text-xs text-[#64748b] flex-wrap">
+                <div className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-[#16a34a]" /> Confirmed</div>
+                <div className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-[#d97706]" /> Pending</div>
+                <div className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-[#dc2626]" /> Holiday</div>
+                <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#dc2626]" /> Today</div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl shadow-md border border-[#e8ecf5] p-4 flex flex-col">
+              <div className="mb-3">
+                <div className="text-xs text-[#94a3b8] font-medium">{fmtDateLong(selectedDate)}</div>
+                {selectedHoliday && (
+                  <div className="inline-flex items-center gap-1.5 mt-1.5 text-xs font-semibold text-[#dc2626] bg-[#fef2f2] border border-[#fecaca] rounded-full px-2.5 py-0.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#dc2626]" />{selectedHoliday}
+                  </div>
+                )}
+                <div className="flex items-baseline gap-2 mt-1.5">
+                  <span className="font-display text-2xl font-bold text-[#0f172a]">{money(dayTotal)}</span>
+                  <span className="text-xs text-[#64748b]">{dayEntries.length} {dayEntries.length === 1 ? "payment" : "payments"}</span>
+                </div>
+              </div>
+              <button onClick={() => { resetForm(selectedDate); setShowForm(true); }} className="flex items-center justify-center gap-1.5 border border-dashed border-[#cbd5e1] text-[#64748b] rounded-lg py-2 text-sm font-medium hover:border-[#2563eb] hover:text-[#2563eb] transition-colors mb-3">+ Add payment for this day</button>
+              {dayEntries.length === 0 ? (
+                <div className="text-sm text-[#94a3b8] text-center py-6">Nothing on this date.</div>
+              ) : (
+                <div className="space-y-2 overflow-y-auto">
+                  {dayEntries.map((e) => {
+                    const meta = typeMeta(e.projectType);
+                    return (
+                      <div key={e.id} className="rounded-lg p-3 border border-[#e8ecf5]" style={{ borderLeft: `3px solid ${meta.color}` }}>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <div className="flex items-center gap-1.5 text-sm font-medium text-[#1a2033]">📍 {e.location}</div>
+                          <button onClick={() => toggleStatus(e.id)} className="shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs" style={e.status === "confirmed" ? { background: "#dcfce7", color: "#16a34a" } : { background: "#fef3c7", color: "#d97706" }}>{e.status === "confirmed" ? "✓" : "⏱"}</button>
+                        </div>
+                        <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full mb-1.5" style={{ color: meta.color, background: meta.bg, border: `1px solid ${meta.border}` }}>{e.projectType}</span>
+                        <div className="flex items-center justify-between">
+                          <span className="font-display text-sm font-bold text-[#0f172a]">{money(e.amount)}</span>
+                          <div className="flex gap-1">
+                            <button onClick={() => startEdit(e)} className="w-6 h-6 flex items-center justify-center rounded text-[#94a3b8] hover:text-[#2563eb] hover:bg-[#eff6ff] transition-colors text-xs">✏️</button>
+                            <button onClick={() => deleteEntry(e.id)} className="w-6 h-6 flex items-center justify-center rounded text-[#94a3b8] hover:text-[#dc2626] hover:bg-[#fef2f2] transition-colors text-xs">🗑</button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center gap-2 mb-4 flex-wrap">
+              {["all", "confirmed", "pending"].map((f) => (
+                <button key={f} onClick={() => setFilter(f)} style={filter === f ? { background: "#1e3a8a", color: "#ffffff" } : {}} className={`px-3.5 py-1.5 rounded-full text-sm font-semibold capitalize transition-colors shadow-sm ${filter === f ? "" : "bg-white text-[#64748b] border border-[#e2e8f0] hover:border-[#94a3b8]"}`}>{f}</button>
+              ))}
+              <div className="flex items-center gap-2 bg-white border border-[#e2e8f0] rounded-full px-3.5 py-1.5 ml-auto min-w-[180px] flex-1 sm:flex-none sm:w-64">
+                🔍<input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search location, type, notes" className="bg-transparent text-sm text-[#1a2033] placeholder-[#94a3b8] outline-none w-full" />
+              </div>
+            </div>
+            {filtered.length === 0 ? (
+              <div className="bg-white border-2 border-dashed border-[#e2e8f0] rounded-xl py-14 text-center">
+                <p className="text-[#0f172a] font-semibold mb-1">No payments yet</p>
+                <p className="text-[#64748b] text-sm">Add your first payment to start tracking.</p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filtered.map((e) => {
+                  const meta = typeMeta(e.projectType);
+                  return (
+                    <div key={e.id} className="bg-white rounded-xl px-4 py-3.5 flex items-center gap-4 flex-wrap sm:flex-nowrap shadow-sm border border-[#e8ecf5] hover:shadow-md transition-shadow" style={{ borderLeft: `4px solid ${meta.color}` }}>
+                      <button onClick={() => toggleStatus(e.id)} className="shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition-colors" style={e.status === "confirmed" ? { background: "#dcfce7", color: "#16a34a" } : { background: "#fef3c7", color: "#d97706" }}>{e.status === "confirmed" ? "✓" : "⏱"}</button>
+                      <div className="min-w-[110px]">
+                        <div className="text-xs text-[#94a3b8] mb-0.5">📅 {fmtDate(e.date)}</div>
+                        <div className="text-sm text-[#1a2033] font-medium">📍 {e.location}</div>
+                      </div>
+                      <div className="flex-1 min-w-[150px]">
+                        <span className="inline-block text-xs font-semibold px-2.5 py-1 rounded-full" style={{ color: meta.color, background: meta.bg, border: `1px solid ${meta.border}` }}>{e.projectType}</span>
+                        {e.notes && <div className="text-xs text-[#94a3b8] truncate mt-1">{e.notes}</div>}
+                      </div>
+                      <div className="font-display text-base font-bold text-[#0f172a] shrink-0">{money(e.amount)}</div>
+                      <span className="shrink-0 text-xs font-semibold px-2.5 py-1 rounded-full capitalize" style={e.status === "confirmed" ? { background: "#dcfce7", color: "#16a34a" } : { background: "#fef3c7", color: "#d97706" }}>{e.status}</span>
+                      <div className="flex gap-1 shrink-0">
+                        <button onClick={() => startEdit(e)} className="w-8 h-8 flex items-center justify-center rounded-lg text-[#94a3b8] hover:text-[#2563eb] hover:bg-[#eff6ff] transition-colors">✏️</button>
+                        <button onClick={() => deleteEntry(e.id)} className="w-8 h-8 flex items-center justify-center rounded-lg text-[#94a3b8] hover:text-[#dc2626] hover:bg-[#fef2f2] transition-colors">🗑</button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<PaymentsTracker />);
+</script>
+</body>
+</html>
